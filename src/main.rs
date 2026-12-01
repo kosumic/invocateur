@@ -251,19 +251,11 @@ impl CommandOutput {
     }
 }
 
-fn run_command(
-    program: &str,
-    args: &[String],
-    timeout: u64,
-    directory: Option<&Path>,
-) -> Result<CommandOutput> {
+// Keep CLI requests and detached servers scoped to the configured local session.
+fn local_command(program: &str) -> Command {
     let mut command = Command::new(program);
-    if let Some(directory) = directory {
-        command.current_dir(directory);
-    }
-    let mut child = command
+    command
         .process_group(0)
-        .args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("HERDR_SOCKET_PATH")
@@ -275,7 +267,22 @@ fn run_command(
         .env_remove("TMUX_PANE")
         .env_remove("ZELLIJ")
         .env_remove("ZELLIJ_SESSION_NAME")
-        .env_remove("ZELLIJ_PANE_ID")
+        .env_remove("ZELLIJ_PANE_ID");
+    command
+}
+
+fn run_command(
+    program: &str,
+    args: &[String],
+    timeout: u64,
+    directory: Option<&Path>,
+) -> Result<CommandOutput> {
+    let mut command = local_command(program);
+    if let Some(directory) = directory {
+        command.current_dir(directory);
+    }
+    let mut child = command
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -41,6 +41,11 @@
     command_timeout_seconds = cfg.commandTimeout;
   };
   configFile = (pkgs.formats.toml {}).generate "invocateur.toml" settings;
+  serviceEnvironment = {
+    XDG_CONFIG_HOME = config.xdg.configHome;
+    XDG_STATE_HOME = config.xdg.stateHome;
+    PATH = "${lib.makeBinPath ([pkgs.git] ++ lib.optional (cfg.githubEnabled || cfg.ciRepositories != []) pkgs.gh ++ [cfg.herdrPackage] ++ cfg.extraPackages)}:${config.home.profileDirectory}/bin:${config.home.homeDirectory}/.local/bin:${config.home.homeDirectory}/.nix-profile/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+  };
 in {
   options.services.invocateur = {
     enable = mkEnableOption "Invocateur triggers and scheduled tasks";
@@ -83,7 +88,7 @@ in {
     multiplexer = mkOption {
       type = types.enum ["herdr"];
       default = "herdr";
-      description = "Terminal multiplexer backend. The configured session must already be running.";
+      description = "Terminal multiplexer backend. Invocateur starts the configured Herdr session when it is unavailable.";
     };
     workspaceName = mkOption {
       type = types.str;
@@ -182,7 +187,7 @@ in {
     herdrSession = mkOption {
       type = types.str;
       default = "default";
-      description = "Existing Herdr session to target explicitly. Start it before using the service.";
+      description = "Herdr session to target explicitly, started automatically when unavailable.";
     };
     githubHost = mkOption {
       type = types.str;
@@ -204,8 +209,8 @@ in {
   config = mkIf cfg.enable {
     assertions = [
       {
-        assertion = pkgs.stdenv.hostPlatform.isLinux;
-        message = "services.invocateur requires Linux systemd user services.";
+        assertion = pkgs.stdenv.hostPlatform.isLinux || pkgs.stdenv.hostPlatform.isDarwin;
+        message = "services.invocateur requires Linux or macOS.";
       }
       {
         assertion = cfg.useHostnameAsBotName || builtins.match "[A-Za-z0-9_-]+" cfg.botName != null;
@@ -216,21 +221,44 @@ in {
     home.packages = [cfg.package cfg.herdrPackage];
     xdg.configFile."invocateur/config.toml".source = configFile;
 
-    systemd.user.services.invocateur = {
+    systemd.user.services.invocateur = mkIf pkgs.stdenv.hostPlatform.isLinux {
       Unit.Description = "Run Invocateur triggers and scheduled tasks";
       Service = {
         ExecStart = "${lib.getExe cfg.package} serve --config ${configFile} --state-dir %S/invocateur";
+        # Auto-started Herdr sessions and their agents survive daemon upgrades.
+        KillMode = "process";
         Restart = "on-failure";
         RestartSec = 15;
         StateDirectory = "invocateur";
         UMask = "0077";
         WorkingDirectory = config.home.homeDirectory;
-        Environment = [
-          "XDG_CONFIG_HOME=${config.xdg.configHome}"
-          "PATH=${lib.makeBinPath ([pkgs.git] ++ lib.optional (cfg.githubEnabled || cfg.ciRepositories != []) pkgs.gh ++ [cfg.herdrPackage] ++ cfg.extraPackages)}:${config.home.profileDirectory}/bin:${config.home.homeDirectory}/.local/bin:${config.home.homeDirectory}/.nix-profile/bin:/run/current-system/sw/bin"
-        ];
+        Environment = lib.mapAttrsToList (name: value: "${name}=${value}") serviceEnvironment;
       };
       Install.WantedBy = ["default.target"];
+    };
+    launchd.agents.invocateur = mkIf pkgs.stdenv.hostPlatform.isDarwin {
+      enable = true;
+      # Poll even on headless Macs without an Aqua login session.
+      domain = "user";
+      config = {
+        ProgramArguments = [
+          (lib.getExe cfg.package)
+          "serve"
+          "--config"
+          (toString configFile)
+          "--state-dir"
+          "${config.xdg.stateHome}/invocateur"
+        ];
+        EnvironmentVariables = serviceEnvironment;
+        WorkingDirectory = config.home.homeDirectory;
+        RunAtLoad = true;
+        KeepAlive = true;
+        ThrottleInterval = 15;
+        Umask = 63; # 0077 in decimal
+        AbandonProcessGroup = true;
+        StandardOutPath = "${config.home.homeDirectory}/Library/Logs/invocateur.log";
+        StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/invocateur.log";
+      };
     };
   };
 }

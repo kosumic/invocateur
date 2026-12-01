@@ -6,7 +6,7 @@ A Rust daemon that polls GitHub through your local authenticated `gh` CLI and
 starts a coding agent in **Herdr** when you post a
 configured bot mention. It can also monitor registered repositories for CI failures
 and run scheduled coding-agent prompts and commands.
-A Home Manager module provides a systemd user service.
+A Home Manager module provides systemd user services on Linux and launchd agents on macOS.
 
 ## CI failure monitoring
 
@@ -124,16 +124,14 @@ Validate the configuration without contacting GitHub or starting agents:
 ~/.cargo/bin/invo --config ~/.config/invocateur/config.toml --check-config
 ```
 
-With the default backend, start Herdr normally and leave its default session
-running, then run Invocateur:
+Run Invocateur; it starts the configured Herdr session automatically when needed:
 
 ```bash
 ~/.cargo/bin/invo --config ~/.config/invocateur/config.toml
 ```
 
 Keep this process running to poll for new bot mentions. Set `herdr_session`
-if you use a different existing Herdr session. Invocateur requires an existing
-Herdr session.
+to target a named Herdr session. Existing sessions are reused without restarting.
 
 ### Run as a systemd user service on Linux
 
@@ -154,6 +152,7 @@ ExecStart=%h/.cargo/bin/invo --config %h/.config/invocateur/config.toml
 Environment="PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
 Restart=on-failure
 RestartSec=15
+KillMode=process
 UMask=0077
 
 [Install]
@@ -176,7 +175,7 @@ After editing `config.toml`, restart the service:
 systemctl --user restart invocateur
 ```
 
-Keep the configured multiplexer session running. On Unix systems without systemd, use the
+Invocateur starts the configured Herdr session on demand. On Unix systems without systemd, use the
 foreground command above or configure your operating system's process manager.
 
 ## Herdr and names
@@ -215,7 +214,7 @@ Changing names does not cause an already claimed comment to run again.
 ## Install with Nix and Home Manager
 
 Import `invocateur.homeManagerModules.default` in your Home Manager configuration
-and enable `services.invocateur`. The systemd user service requires Linux.
+and enable `services.invocateur`. Linux uses a systemd user service; macOS uses a launchd agent in the user domain, including on headless Macs. On macOS, logs are written to `~/Library/Logs/invocateur.log`.
 
 Add the flake input, following your configuration's Nixpkgs if desired:
 
@@ -262,9 +261,12 @@ The bot name, agent, repository directory, and polling interval default to
 packages available to the polling service and defaults to `[ pkgs.codex ]`.
 Herdr also needs its agent executable in the server's environment.
 
-Log in with `gh auth login`, and start Herdr normally before using the service.
-The default Herdr session is `default`; set `herdrSession` to target another
-already running session. The daemon does not start or restart Herdr itself.
+Log in with `gh auth login`. Invocateur starts a headless Herdr server when the
+configured session is unavailable, then waits for readiness before claiming work.
+The default session is `default`; set `herdrSession` to target a named session.
+Running sessions are reused and never restarted. Automatic startup failures leave
+comments unclaimed for the next poll. Herdr logs startup details in its normal
+`herdr-server.log`. Auto-started sessions survive Invocateur service restarts.
 
 ## Acknowledgements and multiple machines
 

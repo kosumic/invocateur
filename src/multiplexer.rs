@@ -1,5 +1,5 @@
 use super::{Config, render_template};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
 
@@ -69,8 +69,50 @@ pub fn validate_names(workspace: &str, tab: &str) -> Result<()> {
 }
 
 pub fn ensure_ready(cfg: &Config) -> Result<()> {
-    herdr::Client::new(cfg).execute(&herdr::ListWorkspaces)?;
-    Ok(())
+    let client = herdr::Client::new(cfg);
+    match client.execute(&herdr::ListWorkspaces) {
+        Ok(_) => return Ok(()),
+        Err(error) if !herdr::server_not_running(&error) => return Err(error),
+        Err(_) => {}
+    }
+    // Start only an unavailable session; never restart a live or incompatible server.
+    // Herdr owns its log files. Detach the streams so a one-shot invocation can exit.
+    let mut child = crate::local_command(&cfg.herdr_path)
+        .args(["--session", &cfg.herdr_session, "server"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("could not start the Herdr server")?;
+    eprintln!("starting Herdr session {}", cfg.herdr_session);
+    // Reap it without tying the server's lifetime to this poll or daemon instance.
+    let (exit_tx, exit_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = exit_tx.send(child.wait());
+    });
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(cfg.command_timeout_seconds);
+    loop {
+        match client.execute(&herdr::ListWorkspaces) {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if herdr::server_not_running(&error) && std::time::Instant::now() < deadline => {}
+            Err(error) => {
+                return Err(error).context(
+                    "Herdr did not become ready after automatic startup; inspect herdr-server.log",
+                );
+            }
+        }
+        if let Ok(status) = exit_rx.try_recv() {
+            // A concurrent starter may have won, or readiness may have changed
+            // while the previous CLI probe was returning its unavailable reply.
+            client.execute(&herdr::ListWorkspaces).with_context(|| {
+                format!("Herdr server exited before becoming ready ({status:?}); inspect herdr-server.log")
+            })?;
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 pub struct RunningAgent {

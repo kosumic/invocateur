@@ -166,11 +166,18 @@ exit 2
                 r#"
 test "$1" = '--session' && test "$2" = 'test-session' || exit 2
 shift 2
-case "$1 $2" in
+case "${1:-} ${2:-}" in
   'workspace list')
-    if test -f "$FIXTURE/server-down"; then exit 1; fi
+    if test -f "$FIXTURE/server-down"; then
+      printf '{"error":{"code":"server_not_running","message":"no server"}}' >&2
+      exit 1
+    fi
     if test -f "$FIXTURE/herdr-list-response.json"; then cat "$FIXTURE/herdr-list-response.json"; exit 0; fi
     printf '{"id":"ready","result":{"workspaces":[{"workspace_id":"w7","future_field":true},{"workspace_id":"wJ"}],"future_field":true},"error":null}' ;;
+  'server ')
+    printf 'start\n' >> "$FIXTURE/server-starts"
+    if ! test -f "$FIXTURE/start-server"; then exit 1; fi
+    rm -f "$FIXTURE/server-down" ;;
   'workspace create')
     printf 'workspace\n' >> "$FIXTURE/launches"
     printf '%s\n' "$@" >> "$FIXTURE/workspace-args"
@@ -504,6 +511,40 @@ fn failed_poll_or_unavailable_server_is_retried_without_losing_comments() {
     fs::remove_file(f.root.join("server-down")).unwrap();
     f.success();
     assert_eq!(f.launches(), 1);
+}
+
+#[test]
+fn unavailable_server_is_started_and_pending_work_is_dispatched_once() {
+    let f = Fixture::new();
+    f.write(
+        "issues.json",
+        &json!([[Fixture::comment(1, "alice", "@invo Fix this")]]),
+    );
+    fs::write(f.root.join("server-down"), "").unwrap();
+    fs::write(f.root.join("start-server"), "").unwrap();
+    f.success();
+    f.success();
+    assert_eq!(f.launches(), 1);
+    assert_eq!(f.acknowledgements(), 1);
+    assert_eq!(
+        fs::read_to_string(f.root.join("server-starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn running_server_is_used_without_starting_another() {
+    let f = Fixture::new();
+    f.write(
+        "issues.json",
+        &json!([[Fixture::comment(1, "alice", "@invo Fix this")]]),
+    );
+    f.success();
+    assert_eq!(f.launches(), 1);
+    assert!(!f.root.join("server-starts").exists());
 }
 
 #[test]
@@ -1755,6 +1796,7 @@ fn malformed_herdr_readiness_replies_do_not_claim_work_and_can_be_retried() {
         );
         assert!(!f.run().status.success());
         assert_eq!(f.launches(), 0);
+        assert!(!f.root.join("server-starts").exists());
         assert!(!fs::read_dir(&f.root).unwrap().any(|entry| {
             entry
                 .unwrap()

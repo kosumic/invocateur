@@ -40,6 +40,12 @@ impl fmt::Display for RemoteError {
 }
 impl std::error::Error for RemoteError {}
 
+pub fn server_not_running(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<RemoteError>()
+        .is_some_and(|error| error.code == "server_not_running")
+}
+
 pub struct Client<'a> {
     cfg: &'a Config,
 }
