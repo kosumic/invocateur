@@ -620,6 +620,10 @@ trigger fails. `--check-config` does not require `gh` or a GitHub login.
 
 ## Development
 
+The development shell, CI checks, and standalone Nix package build use the Rust
+toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Update that file
+and the rust-overlay flake input when upgrading Rust.
+
 ```bash
 nix develop
 cargo fmt --check
